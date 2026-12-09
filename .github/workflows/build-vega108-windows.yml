@@ -1,0 +1,52 @@
+name: Build VEGA108 Windows x64
+on:
+  push:
+    branches: [vega108-native]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: win64_msvc2022_64
+          modules: qt5compat
+          cache: true
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Protocol test
+        shell: cmd
+        run: |
+          cl /nologo /EHsc /std:c++17 /IControllers\VEGA108Controller tests\vega108\test_protocol.cpp /Fe:vega108_test.exe
+          if errorlevel 1 exit /b 1
+          vega108_test.exe
+      - name: Build
+        shell: cmd
+        run: |
+          git rev-parse --verify refs/tags/release_1.1 >nul 2>&1 || git tag release_1.1 8e16de27858cf2be6af54a33ce003df74cb9fd3e
+          qmake OpenRGB.pro CONFIG-=debug_and_release CONFIG+=release
+          if errorlevel 1 exit /b 1
+          nmake
+          if errorlevel 1 exit /b 1
+          if not exist release\OpenRGB.exe exit /b 1
+          windeployqt --no-patchqt --no-quick-import --no-translations --no-system-d3d-compiler --no-compiler-runtime --no-opengl-sw --no-network release\OpenRGB.exe
+          if errorlevel 1 exit /b 1
+          copy /Y "%QT_ROOT_DIR%\bin\Qt6Core5Compat.dll" release\
+          if errorlevel 1 exit /b 1
+          copy /Y "%QT_ROOT_DIR%\bin\Qt6OpenGL.dll" release\
+          if errorlevel 1 exit /b 1
+          copy /Y LICENSE release\LICENSE.txt
+          echo Experimental USB-only VEGA108 RGB. Hardware untested. Keep original OpenRGB and profiles. > release\VEGA108-README.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenRGB-VEGA108-experimental-win64
+          path: release/
+          if-no-files-found: error
