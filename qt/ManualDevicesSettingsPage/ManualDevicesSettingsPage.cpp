@@ -20,7 +20,12 @@
 #include <QDialog>
 #include <QApplication>
 #include <QLabel>
-#include <QPlainTextEdit>
+#include <QTreeWidget>
+#include <QHeaderView>
+#include <QTimer>
+#include <QMap>
+#include <QScrollBar>
+#include <QSet>
 #include <QPushButton>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -43,56 +48,95 @@ QString cleanHidText(const wchar_t* value)
     return value ? QString::fromWCharArray(value).simplified().left(160) : QString();
 }
 
-QString scanConnectedHid()
+struct HidModelGroup
 {
-    // Enumeration only: no device handles are opened, and no reports are sent.
+    QString name;
+    QString identity;
+    QStringList interfaces;
+    QSet<QString> candidates;
+    bool registered = false;
+    bool standard = false;
+    bool vendor_defined = false;
+};
+
+QMap<QString, HidModelGroup> scanConnectedHid()
+{
+    // This inventory never opens devices or sends HID reports. The normal
+    // OpenRGB detection/hotplug pipeline remains responsible for control.
     std::unique_ptr<hid_device_info, decltype(&hid_free_enumeration)>
         devices(hid_enumerate(0, 0), &hid_free_enumeration);
-    QStringList rows;
-    for(const hid_device_info* d = devices.get(); d; d = d->next)
+    auto* dm = DetectionManager::get();
+    const auto registered_paths = dm->GetRegisteredHIDPaths();
+    QMap<QString, HidModelGroup> groups;
+    for(hid_device_info* d = devices.get(); d; d = d->next)
     {
-        QString kind;
-        if(d->usage_page == 0x59 && d->usage == 0x01)
-        {
-            kind = QObject::tr("Advertises standard HID LampArray RGB; use normal Rescan Devices to match.");
-        }
-        else if(d->usage_page >= 0xFF00)
-        {
-            kind = QObject::tr("Vendor-defined HID; RGB capability and protocol are not established.");
-        }
-        else
-        {
-            kind = QObject::tr("Other HID interface; RGB capability not established.");
-        }
         QString name = cleanHidText(d->product_string);
         if(name.isEmpty()) name = QObject::tr("Unnamed HID device");
         const QString maker = cleanHidText(d->manufacturer_string);
         if(!maker.isEmpty()) name += QStringLiteral(" / ") + maker;
-        rows.append(QStringLiteral("%1 | VID:%2 PID:%3 | Page:%4 Usage:%5 | IF:%6\n%7")
-                        .arg(name, hidHex(d->vendor_id), hidHex(d->product_id),
-                             hidHex(d->usage_page), hidHex(d->usage))
-                        .arg(d->interface_number).arg(kind));
+        const QString identity = QStringLiteral("%1:%2").arg(hidHex(d->vendor_id), hidHex(d->product_id));
+        // Model groups, not physical units; identical models may share a row.
+        const QString key = identity + QStringLiteral("|") + name
+                            + QStringLiteral("|") + QString::number(static_cast<int>(d->bus_type));
+        auto& group = groups[key];
+        group.name = name;
+        group.identity = identity;
+        const bool registered = d->path && registered_paths.count(d->path) != 0;
+        const bool standard = d->usage_page == 0x59 && d->usage == 0x01;
+        group.registered |= registered;
+        group.standard |= standard;
+        group.vendor_defined |= d->usage_page >= 0xFF00;
+        QStringList candidates;
+        for(const auto& candidate : dm->GetHIDDetectorCandidates(d))
+        {
+            const QString label = QString::fromStdString(candidate);
+            candidates.append(label);
+            group.candidates.insert(label);
+        }
+        candidates.sort(Qt::CaseInsensitive);
+        QString detail = QStringLiteral("Page:%1 Usage:%2 IF:%3").arg(hidHex(d->usage_page), hidHex(d->usage)).arg(d->interface_number);
+        if(registered) detail += QObject::tr(" | Active RGB controller");
+        if(standard) detail += QObject::tr(" | Standard LampArray");
+        if(!candidates.isEmpty()) detail += QObject::tr(" | Detector matches: ") + candidates.join(QStringLiteral(", "));
+        group.interfaces.append(detail);
     }
-    rows.removeDuplicates();
-    rows.sort(Qt::CaseInsensitive);
-    if(rows.isEmpty()) return QObject::tr("No HID interfaces were returned by enumeration.");
-    return QObject::tr("%1 distinct HID interface records.\nThis is an inventory, not a list of controllable RGB devices.\nSerial numbers and device paths are omitted.\n\n").arg(rows.size())
-            + rows.join(QStringLiteral("\n\n"));
+    for(auto& group : groups)
+    {
+        group.interfaces.removeDuplicates();
+        group.interfaces.sort(Qt::CaseInsensitive);
+    }
+    return groups;
+}
+
+QString groupStatus(const HidModelGroup& group)
+{
+    if(group.registered) return QObject::tr("RGB controller registered");
+    if(group.standard) return QObject::tr("Standard RGB advertised - not registered");
+    if(!group.candidates.isEmpty()) return QObject::tr("Detector match - not registered");
+    if(group.vendor_defined) return QObject::tr("Unknown vendor protocol");
+    return QObject::tr("RGB capability not established");
 }
 
 void showUniversalDiscovery(QWidget* parent)
 {
     QDialog dialog(parent);
     dialog.setWindowTitle(QObject::tr("Universal RGB - Connected HID devices"));
-    dialog.resize(850, 560);
+    dialog.resize(930, 580);
     auto* layout = new QVBoxLayout(&dialog);
-    auto* label = new QLabel(QObject::tr("Automatically scan connected HID interfaces, including devices outside the support list. "
-        "A detected device is not necessarily RGB-capable. Unknown protocols are never guessed or written."), &dialog);
+    auto* label = new QLabel(QObject::tr("Live HID inventory (model groups, not physical-unit counts). "
+        "Normal OpenRGB detection controls supported devices. Unknown protocols are never guessed."), &dialog);
     label->setWordWrap(true);
     layout->addWidget(label);
-    auto* report = new QPlainTextEdit(&dialog);
-    report->setReadOnly(true);
-    layout->addWidget(report, 1);
+    auto* summary = new QLabel(&dialog);
+    layout->addWidget(summary);
+    auto* tree = new QTreeWidget(&dialog);
+    tree->setColumnCount(3);
+    tree->setHeaderLabels({QObject::tr("Device / VID:PID"), QObject::tr("RGB status"), QObject::tr("Interfaces")});
+    tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    tree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    tree->setWordWrap(true);
+    layout->addWidget(tree, 1);
     auto* buttons = new QHBoxLayout;
     auto* refresh = new QPushButton(QObject::tr("Refresh scan"), &dialog);
     auto* copy = new QPushButton(QObject::tr("Copy device information"), &dialog);
@@ -102,14 +146,65 @@ void showUniversalDiscovery(QWidget* parent)
     buttons->addStretch();
     buttons->addWidget(close);
     layout->addLayout(buttons);
-    const auto rescan = [report](){ report->setPlainText(scanConnectedHid()); };
+
+    QString report;
+    bool initialized = false;
+    const auto rescan = [&]()
+    {
+        const auto groups = scanConnectedHid();
+        QStringList rows;
+        int registered = 0;
+        int interfaces = 0;
+        for(auto it = groups.cbegin(); it != groups.cend(); ++it)
+        {
+            const auto& group = it.value();
+            registered += group.registered ? 1 : 0;
+            interfaces += group.interfaces.size();
+            rows.append(group.name + QStringLiteral(" | ") + group.identity + QStringLiteral(" | ") + groupStatus(group)
+                        + QStringLiteral("\n  ") + group.interfaces.join(QStringLiteral("\n  ")));
+        }
+        const QString heading = QObject::tr("%1 model groups; %2 interface records; %3 groups with a registered HID RGB controller.")
+                                .arg(groups.size()).arg(interfaces).arg(registered);
+        const QString next_report = heading + QObject::tr("\nInventory only; serial numbers and paths omitted.\n\n") + rows.join(QStringLiteral("\n\n"));
+        if(initialized && next_report == report) return;
+        initialized = true;
+        report = next_report;
+        summary->setText(heading);
+        QSet<QString> expanded;
+        for(int i=0; i<tree->topLevelItemCount(); ++i)
+        {
+            auto* item = tree->topLevelItem(i);
+            if(item->isExpanded()) expanded.insert(item->data(0, Qt::UserRole).toString());
+        }
+        const int scroll = tree->verticalScrollBar()->value();
+        tree->clear();
+        for(auto it = groups.cbegin(); it != groups.cend(); ++it)
+        {
+            const auto& group = it.value();
+            auto* item = new QTreeWidgetItem(tree, {group.name + QStringLiteral(" [") + group.identity + QStringLiteral("]"),
+                    groupStatus(group), QString::number(group.interfaces.size())});
+            item->setData(0, Qt::UserRole, it.key());
+            for(const auto& detail : group.interfaces)
+            {
+                auto* child = new QTreeWidgetItem(item, {detail});
+                child->setFirstColumnSpanned(true);
+                child->setToolTip(0, detail);
+            }
+            item->setExpanded(expanded.contains(it.key()));
+        }
+        tree->verticalScrollBar()->setValue(scroll);
+    };
     QObject::connect(refresh, &QPushButton::clicked, &dialog, rescan);
-    QObject::connect(copy, &QPushButton::clicked, &dialog, [report](){
-        QApplication::clipboard()->setText(report->toPlainText());
+    QObject::connect(copy, &QPushButton::clicked, &dialog, [&](){
+        QApplication::clipboard()->setText(report);
     });
     QObject::connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+    QTimer timer;
+    QObject::connect(&timer, &QTimer::timeout, &dialog, rescan);
     rescan();
+    timer.start(4000);
     dialog.exec();
+    timer.stop();
 }
 }
 

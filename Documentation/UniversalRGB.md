@@ -11,3 +11,7 @@ This branch starts from OpenRGB 1.1, not the VEGA108 experiment.
 - A successful policy test/build is not a hardware validation. Keep the original portable package and configuration, and test known and standard-only devices separately before distribution.
 
 Future work: additional documented protocol adapters, independently verified compatibility profiles, and optional diagnostic export. No automatic guessing or replay of arbitrary firmware commands.
+
+## Live inventory update
+
+The Add Device discovery dialog now groups HID records by advertised model, VID/PID and bus. Identical units may share a group. It refreshes automatically while the dialog is open. It compares read-only metadata against registered HID detectors and snapshots registered controller paths under the existing list lock. A match is a candidate, not a verified protocol or an enabled detector. Normal detection remains responsible for actual control; the inventory never invokes detectors or sends reports. Existing hotplug behavior is unchanged. There is still no automatic inference of proprietary RGB protocols.

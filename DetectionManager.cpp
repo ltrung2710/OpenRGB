@@ -252,6 +252,40 @@ void DetectionManager::UnlockRGBControllers()
     RGBControllersMutex.unlock();
 }
 
+std::vector<std::string> DetectionManager::GetHIDDetectorCandidates(hid_device_info* info)
+{
+    std::set<std::string> matches;
+    if(!info) return {};
+    // Detector registries are populated by startup registration. Only compare
+    // advertised identity fields: do not invoke any detector callback.
+    const auto collect = [&](auto& detectors)
+    {
+        for(auto& detector : detectors)
+        {
+            if(detector.compare(info)) matches.insert(detector.name);
+        }
+    };
+    collect(hid_specific_detectors);
+    collect(hid_generic_detectors);
+    collect(hid_wrapped_specific_detectors);
+    collect(hid_wrapped_generic_detectors);
+    return std::vector<std::string>(matches.begin(), matches.end());
+}
+
+std::set<std::string> DetectionManager::GetRegisteredHIDPaths()
+{
+    std::lock_guard<std::mutex> lock(RGBControllersMutex);
+    std::set<std::string> paths;
+    for(const auto* controller : rgb_controllers)
+    {
+        if(controller && !controller->detection_path.empty())
+        {
+            paths.insert(controller->detection_path);
+        }
+    }
+    return paths;
+}
+
 /*---------------------------------------------------------*\
 | I2C Bus Detector Registration Function                    |
 \*---------------------------------------------------------*/

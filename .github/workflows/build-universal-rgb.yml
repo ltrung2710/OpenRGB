@@ -49,6 +49,6 @@ jobs:
           if errorlevel 1 exit /b 1
       - uses: actions/upload-artifact@v4
         with:
-          name: OpenRGB-UniversalRGB-phase1-win64
+          name: OpenRGB-UniversalRGB-live-inventory-win64
           path: release/
           if-no-files-found: error

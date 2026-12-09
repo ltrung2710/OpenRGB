@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <functional>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -167,6 +168,10 @@ public:
     \*-----------------------------------------------------*/
     void                                LockRGBControllers();
     void                                UnlockRGBControllers();
+
+    // Read-only inventory: matching metadata is not proof of RGB support.
+    std::vector<std::string>            GetHIDDetectorCandidates(hid_device_info* info);
+    std::set<std::string>               GetRegisteredHIDPaths();
 
     /*-----------------------------------------------------*\
     | I2C Bus Detector Registration Function                |
