@@ -17,6 +17,102 @@
 #include "SettingsManager.h"
 
 #include <QLineEdit>
+#include <QDialog>
+#include <QApplication>
+#include <QLabel>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QClipboard>
+#include <QStringList>
+#include <memory>
+#include <hidapi.h>
+
+namespace
+{
+const QString discovery_action = QStringLiteral("openrgb.universal.discovery.readonly");
+
+QString hidHex(unsigned int value)
+{
+    return QStringLiteral("%1").arg(value, 4, 16, QChar('0')).toUpper();
+}
+
+QString cleanHidText(const wchar_t* value)
+{
+    return value ? QString::fromWCharArray(value).simplified().left(160) : QString();
+}
+
+QString scanConnectedHid()
+{
+    // Enumeration only: no device handles are opened, and no reports are sent.
+    std::unique_ptr<hid_device_info, decltype(&hid_free_enumeration)>
+        devices(hid_enumerate(0, 0), &hid_free_enumeration);
+    QStringList rows;
+    for(const hid_device_info* d = devices.get(); d; d = d->next)
+    {
+        QString kind;
+        if(d->usage_page == 0x59 && d->usage == 0x01)
+        {
+            kind = QObject::tr("Advertises standard HID LampArray RGB; use normal Rescan Devices to match.");
+        }
+        else if(d->usage_page >= 0xFF00)
+        {
+            kind = QObject::tr("Vendor-defined HID; RGB capability and protocol are not established.");
+        }
+        else
+        {
+            kind = QObject::tr("Other HID interface; RGB capability not established.");
+        }
+        QString name = cleanHidText(d->product_string);
+        if(name.isEmpty()) name = QObject::tr("Unnamed HID device");
+        const QString maker = cleanHidText(d->manufacturer_string);
+        if(!maker.isEmpty()) name += QStringLiteral(" / ") + maker;
+        rows.append(QStringLiteral("%1 | VID:%2 PID:%3 | Page:%4 Usage:%5 | IF:%6\n%7")
+                        .arg(name, hidHex(d->vendor_id), hidHex(d->product_id),
+                             hidHex(d->usage_page), hidHex(d->usage))
+                        .arg(d->interface_number).arg(kind));
+    }
+    rows.removeDuplicates();
+    rows.sort(Qt::CaseInsensitive);
+    if(rows.isEmpty()) return QObject::tr("No HID interfaces were returned by enumeration.");
+    return QObject::tr("%1 distinct HID interface records.\nThis is an inventory, not a list of controllable RGB devices.\nSerial numbers and device paths are omitted.\n\n").arg(rows.size())
+            + rows.join(QStringLiteral("\n\n"));
+}
+
+void showUniversalDiscovery(QWidget* parent)
+{
+    QDialog dialog(parent);
+    dialog.setWindowTitle(QObject::tr("Universal RGB - Connected HID devices"));
+    dialog.resize(850, 560);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* label = new QLabel(QObject::tr("Automatically scan connected HID interfaces, including devices outside the support list. "
+        "A detected device is not necessarily RGB-capable. Unknown protocols are never guessed or written."), &dialog);
+    label->setWordWrap(true);
+    layout->addWidget(label);
+    auto* report = new QPlainTextEdit(&dialog);
+    report->setReadOnly(true);
+    layout->addWidget(report, 1);
+    auto* buttons = new QHBoxLayout;
+    auto* refresh = new QPushButton(QObject::tr("Refresh scan"), &dialog);
+    auto* copy = new QPushButton(QObject::tr("Copy device information"), &dialog);
+    auto* close = new QPushButton(QObject::tr("Close"), &dialog);
+    buttons->addWidget(refresh);
+    buttons->addWidget(copy);
+    buttons->addStretch();
+    buttons->addWidget(close);
+    layout->addLayout(buttons);
+    const auto rescan = [report](){ report->setPlainText(scanConnectedHid()); };
+    QObject::connect(refresh, &QPushButton::clicked, &dialog, rescan);
+    QObject::connect(copy, &QPushButton::clicked, &dialog, [report](){
+        QApplication::clipboard()->setText(report->toPlainText());
+    });
+    QObject::connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+    rescan();
+    dialog.exec();
+}
+}
+
 
 static void ManualDevicesPageResourceManagerCallback(void* this_ptr, unsigned int update_reason)
 {
@@ -136,6 +232,9 @@ void ManualDevicesSettingsPage::reloadMenu()
     std::vector<std::string> names = ManualDevicesTypeManager::get()->getRegisteredTypeNames();
 
     addDeviceMenu->clear();
+    QAction* discover = addDeviceMenu->addAction(tr("Auto Detect Connected HID Devices..."));
+    discover->setData(discovery_action);
+    addDeviceMenu->addSeparator();
     for(std::size_t i = 0; i < names.size(); i++)
     {
         QAction* action = addDeviceMenu->addAction(qApp->translate("ManualDevice", names[i].c_str()));
@@ -146,19 +245,12 @@ void ManualDevicesSettingsPage::reloadMenu()
 void ManualDevicesSettingsPage::reloadList()
 {
     clearList();
-    addDeviceMenu->clear();
-
     std::vector<ManualDeviceTypeBlock> blocks = ManualDevicesTypeManager::get()->getRegisteredTypes();
     for(std::size_t i = 0; i < blocks.size(); i++)
     {
         addEntries(blocks[i]);
-
-        /*------------------------------------------------------------*\
-        | While we have all the data at hand, load in the menu as well |
-        \*------------------------------------------------------------*/
-        QAction* action = addDeviceMenu->addAction(qApp->translate("ManualDevice", blocks[i].name.c_str()));
-        action->setData(QString::fromStdString(blocks[i].name));
     }
+    reloadMenu();
 
     /*---------------------------------------------------------*\
     | Refresh button state                                      |
@@ -295,6 +387,11 @@ void ManualDevicesSettingsPage::addEntries(const ManualDeviceTypeBlock& block)
 
 void ManualDevicesSettingsPage::onAddDeviceItemSelected(QAction* action)
 {
+    if(action->data().toString() == discovery_action)
+    {
+        showUniversalDiscovery(this);
+        return;
+    }
     /*---------------------------------------------------------*\
     | Spawn new entry based on name                             |
     \*---------------------------------------------------------*/
