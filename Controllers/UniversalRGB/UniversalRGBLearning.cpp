@@ -6,6 +6,7 @@
 #include "ResourceManager.h"
 #include "LogManager.h"
 #include <QMessageBox>
+#include <QPushButton>
 #include <QWidget>
 
 #ifdef _WIN32
@@ -26,6 +27,7 @@
 #include <QStringList>
 #include <chrono>
 #include <memory>
+#include <utility>
 #include <thread>
 #include <nlohmann/json.hpp>
 
@@ -276,7 +278,7 @@ void OpenLearningDialog(QWidget* parent)
         if(!Unclaimed(d)) continue;
         choices.push_back(d);
         labels.append(QStringLiteral("%1. %2 | %3:%4 | page %5 usage %6 IF %7")
-                .arg(choices.size()).arg(QString::fromStdWString(d->product_string))
+                .arg(static_cast<qulonglong>(choices.size())).arg(QString::fromWCharArray(d->product_string))
                 .arg(d->vendor_id,4,16,QChar('0')).arg(d->product_id,4,16,QChar('0'))
                 .arg(d->usage_page,4,16,QChar('0')).arg(d->usage,4,16,QChar('0')).arg(d->interface_number));
     }
