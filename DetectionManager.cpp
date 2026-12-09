@@ -22,6 +22,7 @@
 #include "ResourceManager.h"
 #include "SettingsManager.h"
 #include "StringUtils.h"
+#include "UniversalRGBPolicy.h"
 
 #ifdef __linux__
 #include <unistd.h>
@@ -1466,6 +1467,43 @@ void DetectionManager::RunHIDDetector(hid_device_info* current_hid_device, json&
     \*-----------------------------------------------------*/
     bool skip_generic_detectors = false;
 
+    // Only extend matching to a standard RGB interface that is not claimed by
+    // another detector. Include disabled detectors in the claim check, so the
+    // fallback cannot circumvent user-disabled hardware support.
+    bool universal_standard_fallback = false;
+    if(UniversalRGB::IsLampArray(current_hid_device->usage_page, current_hid_device->usage))
+    {
+        bool native_claim = false;
+        bool wrapped_claim = false;
+        for(auto& candidate : hid_specific_detectors)
+        {
+            if(candidate.compare(current_hid_device))
+            {
+                native_claim = true;
+                break;
+            }
+        }
+        for(auto& candidate : hid_wrapped_specific_detectors)
+        {
+            if(candidate.compare(current_hid_device))
+            {
+                wrapped_claim = true;
+                break;
+            }
+        }
+        for(auto& candidate : hid_wrapped_generic_detectors)
+        {
+            if(candidate.compare(current_hid_device))
+            {
+                wrapped_claim = true;
+                break;
+            }
+        }
+        universal_standard_fallback = UniversalRGB::CanUseStandardFallback(
+            current_hid_device->usage_page, current_hid_device->usage, native_claim, wrapped_claim);
+    }
+    bool registered = false;
+
     for(std::size_t hid_detector_idx = 0; hid_detector_idx < (hid_specific_detectors.size() + hid_generic_detectors.size()); hid_detector_idx++)
     {
         /*-------------------------------------------------*\
@@ -1499,7 +1537,9 @@ void DetectionManager::RunHIDDetector(hid_device_info* current_hid_device, json&
         | detectors are not skipped.                        |
         \*-------------------------------------------------*/
         if((detector->matching_id(current_hid_device))
-        || (generic_detector && !skip_generic_detectors))
+        || (generic_detector && !skip_generic_detectors)
+        || (generic_detector && universal_standard_fallback &&
+            UniversalRGB::IsStandardDetector(detector->name)))
         {
             /*---------------------------------------------*\
             | Check if this detector is enabled or needs to |
@@ -1554,12 +1594,26 @@ void DetectionManager::RunHIDDetector(hid_device_info* current_hid_device, json&
 
                     if(detected_controllers.size() > 0)
                     {
+                        registered = true;
+                        if(generic_detector && UniversalRGB::IsStandardDetector(detector->name))
+                        {
+                            LOG_INFO("[UniversalRGB] Standard LampArray device matched: %04X:%04X", current_hid_device->vendor_id, current_hid_device->product_id);
+                        }
                         break;
                     }
                 }
             }
         }
     }
+    if(!registered && UniversalRGB::Classify(current_hid_device->usage_page, current_hid_device->usage)
+                      != UniversalRGB::InterfaceKind::Other)
+    {
+        LOG_DEBUG("[UniversalRGB] No native HID controller selected for %04X:%04X P=%04X U=%04X I=%d; RGB capability or support not established; no new probe issued",
+                  current_hid_device->vendor_id, current_hid_device->product_id,
+                  current_hid_device->usage_page, current_hid_device->usage,
+                  current_hid_device->interface_number);
+    }
+
 }
 
 void DetectionManager::RunHIDWrappedDetector(const hidapi_wrapper* wrapper, hid_device_info* current_hid_device, json& detector_settings)
