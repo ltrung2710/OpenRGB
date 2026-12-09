@@ -36,6 +36,13 @@ jobs:
           if errorlevel 1 exit /b 1
           universal_rgb_report_test.exe
           if errorlevel 1 exit /b 1
+      - name: Multi-report and USBPcap parser tests
+        shell: cmd
+        run: |
+          cl /nologo /EHsc /std:c++17 /IControllers\UniversalRGB tests\universal_rgb\test_sequence.cpp /Fe:universal_rgb_sequence_test.exe
+          if errorlevel 1 exit /b 1
+          universal_rgb_sequence_test.exe
+          if errorlevel 1 exit /b 1
       - name: Build
         shell: cmd
         run: |
@@ -56,6 +63,6 @@ jobs:
           if errorlevel 1 exit /b 1
       - uses: actions/upload-artifact@v4
         with:
-          name: OpenRGB-UniversalRGB-protocol-learner-win64
+          name: OpenRGB-UniversalRGB-live-protocol-win64
           path: release/
           if-no-files-found: error

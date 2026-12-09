@@ -106,7 +106,7 @@ struct LearnedReport
 // Hold out two independent mixed colors; a template is a candidate, NOT proof
 // that a hardware command is volatile or that the supplied labels are truthful.
 inline bool LearnReport(const OutputReports& shapes, const std::vector<Sample>& samples,
-                        LearnedReport& result, std::string& error)
+                        LearnedReport& result, std::string& error, bool require_all_channels=true)
 {
     result={};
     const auto fail=[&](const char* why){ error=why; return false; };
@@ -153,8 +153,9 @@ inline bool LearnReport(const OutputReports& shapes, const std::vector<Sample>& 
         if(match<0) return fail("Unsupported changing field (possibly checksum, counter or another command).");
         candidate.offsets[static_cast<unsigned>(match)].push_back(j);
     }
-    for(const auto& offsets:candidate.offsets)
-        if(offsets.empty()) return fail("All three RGB channels must be present.");
+    unsigned found=0;
+    for(const auto& offsets:candidate.offsets) if(!offsets.empty()) ++found;
+    if(!found || (require_all_channels && found!=3)) return fail("Insufficient changing RGB channels.");
     for(const auto& s:samples)
         if(candidate.Render(s.rgb)!=s.report) return fail("Independent color validation failed.");
     result=std::move(candidate);

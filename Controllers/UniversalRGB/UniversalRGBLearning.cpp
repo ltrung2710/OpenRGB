@@ -30,6 +30,7 @@
 #include <utility>
 #include <thread>
 #include <nlohmann/json.hpp>
+#include "UniversalRGBLiveCapture.h"
 
 namespace
 {
@@ -110,7 +111,7 @@ bool SaveProfiles(const Json& profiles)
            file.write(content.data(),static_cast<qint64>(content.size()))==static_cast<qint64>(content.size()) &&
            file.commit();
 }
-bool ParseSamples(const Json& capture, std::vector<Sample>& samples)
+bool ParseSamples(const Json& capture, std::vector<SequenceSample>& samples)
 {
     samples.clear();
     if(!capture.is_object() || !capture.contains("samples") || !capture["samples"].is_array()
@@ -118,42 +119,61 @@ bool ParseSamples(const Json& capture, std::vector<Sample>& samples)
     for(const auto& item:capture["samples"])
     {
         if(!item.is_object() || !item.contains("rgb") || !item["rgb"].is_array() || item["rgb"].size()!=3
-           || !item.contains("output_report") || !item["output_report"].is_string()) return false;
-        Sample s;
+           ) return false;
+        SequenceSample s;
         for(unsigned i=0;i<3;++i)
         {
             const auto& n=item["rgb"][i];
             if(!n.is_number_integer() || n<0 || n>255) return false;
             s.rgb[i]=n.get<std::uint8_t>();
         }
-        const auto& hex=item["output_report"].get_ref<const std::string&>();
-        if(hex.size()>8192 || !DecodeHex(hex,s.report)) return false;
+        if(item.contains("output_report") && item["output_report"].is_string())
+        {
+            Exchange ex;
+            if(!DecodeHex(item["output_report"].get<std::string>(),ex.output))return false;
+            s.exchanges.push_back(std::move(ex));
+        }
+        else if(item.contains("exchanges") && item["exchanges"].is_array() &&
+                !item["exchanges"].empty() && item["exchanges"].size()<=32)
+        {
+            for(const auto& entry:item["exchanges"])
+            {
+                if(!entry.is_object() || !entry.contains("out") || !entry["out"].is_string()
+                   || !entry.contains("ack") || !entry["ack"].is_string())return false;
+                Exchange ex;
+                if(!DecodeHex(entry["out"].get<std::string>(),ex.output))return false;
+                const auto ack=entry["ack"].get<std::string>();
+                if(!ack.empty()&&!DecodeHex(ack,ex.response))return false;
+                s.exchanges.push_back(std::move(ex));
+            }
+        }
+        else return false;
         samples.push_back(std::move(s));
     }
     return true;
 }
 bool ValidateCapture(const Json& capture, const hid_device_info* info, const Bytes& descriptor,
-                     LearnedReport& learned, std::string& error)
+                     LearnedSequence& learned, std::string& error)
 {
     if(!capture.is_object() || !capture.contains("device") || capture["device"]!=Identity(info)
        || !capture.contains("descriptor_sha256") || capture["descriptor_sha256"]!=Hash(descriptor))
     { error="Capture identity or descriptor fingerprint does not match this device."; return false; }
-    std::vector<Sample> samples;
+    std::vector<SequenceSample> samples;
     OutputReports reports;
     if(!ParseSamples(capture,samples) || !ParseOutputReports(descriptor,reports))
     { error="Invalid sample format or unsupported output report descriptor."; return false; }
-    return LearnReport(reports,samples,learned,error);
+    return LearnSequence(reports,samples,learned,error);
 }
 
 class LearnedRGBController final : public RGBController
 {
 public:
-    LearnedRGBController(HidHandle device, LearnedReport report, const hid_device_info* info)
+    LearnedRGBController(HidHandle device, LearnedSequence report, const hid_device_info* info)
         : dev(std::move(device)), learned(std::move(report))
     {
         name=Utf8(info->product_string)+" (Learned RGB)";
         vendor=Utf8(info->manufacturer_string);
-        description="Local approved RGB output template (single color zone)";
+        description="Local approved RGB output sequence (single color zone)";
         location="HID: "+std::string(info->path);
         serial=Utf8(info->serial_number);
         type=DEVICE_TYPE_ACCESSORY;
@@ -186,11 +206,28 @@ public:
         if(have_last && rgb==last) return;
         std::this_thread::sleep_until(last_attempt+std::chrono::milliseconds(100));
         last_attempt=std::chrono::steady_clock::now();
-        const auto packet=learned.Render(rgb);
-        if(hid_write(dev.get(),packet.data(),packet.size())!=static_cast<int>(packet.size()))
+        if(!learned.front().ack.empty())
         {
-            failed=true;
-            LOG_ERROR("[UniversalRGB] Learned RGB output failed. No further writes until reconnect.");
+            unsigned char stale[513]{};
+            if(hid_read_timeout(dev.get(),stale,sizeof(stale),0)!=0)
+            {failed=true;LOG_ERROR("[UniversalRGB] Unexpected queued response; stopped.");return;}
+        }
+        for(const auto& step:learned)
+        {
+            const auto packet=step.report.Render(rgb);
+            if(hid_write(dev.get(),packet.data(),packet.size())!=static_cast<int>(packet.size()))
+            {failed=true;break;}
+            if(!step.ack.empty())
+            {
+                unsigned char response[513]{};
+                const int n=hid_read_timeout(dev.get(),response,sizeof(response),250);
+                if(n<=0 || Bytes(response,response+n)!=step.ack){failed=true;break;}
+            }
+            else std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+        if(failed)
+        {
+            LOG_ERROR("[UniversalRGB] Learned RGB output or acknowledgement failed. Stopped until reconnect.");
             return;
         }
         last=rgb; have_last=true;
@@ -201,7 +238,7 @@ public:
     void DeviceSaveMode() override {} // never issue a save command
 private:
     HidHandle dev;
-    LearnedReport learned;
+    LearnedSequence learned;
     bool failed=false, have_last=false;
     Color last{};
     std::chrono::steady_clock::time_point last_attempt{};
@@ -247,7 +284,7 @@ RGBController* TryLearnedController(const hid_device_info* info)
                !p.contains("capture") || !p["capture"].is_object() ||
                !p["capture"].contains("device") || p["capture"]["device"]!=Identity(info)) continue;
             const Bytes descriptor=ReadDescriptor(info);
-            LearnedReport learned;
+            LearnedSequence learned;
             std::string error;
             if(descriptor.empty() || !ValidateCapture(p["capture"],info,descriptor,learned,error)) continue;
             HidHandle handle(hid_open_path(info->path), &hid_close);
@@ -303,11 +340,12 @@ void OpenLearningDialog(QWidget* parent)
     // Metadata is copied only on explicit request; the identity excludes serial/path.
     QMessageBox intro(QMessageBox::Information,"Universal RGB protocol learner",
         "The output report layout has been read. HID descriptors do not reveal proprietary command meaning.\n"
-        "Import labeled output reports from a verified volatile RGB control operation in the vendor app. "
+        "Learn live USB color updates from the vendor app using USBPcap, or import labeled reports. "
         "Six or more distinct color samples are needed. No commands will be sent during analysis.",
         QMessageBox::NoButton,parent);
     auto* metadata=intro.addButton("Copy capture metadata",QMessageBox::ActionRole);
-    auto* import= intro.addButton("Import capture JSON",QMessageBox::AcceptRole);
+    auto* live=intro.addButton("Learn from live USB",QMessageBox::AcceptRole);
+    auto* import=intro.addButton("Import capture JSON",QMessageBox::ActionRole);
     intro.addButton(QMessageBox::Cancel);
     intro.exec();
     if(intro.clickedButton()==metadata)
@@ -315,15 +353,36 @@ void OpenLearningDialog(QWidget* parent)
         QApplication::clipboard()->setText(QString::fromStdString(template_json.dump(2)));
         return;
     }
-    if(intro.clickedButton()!=import) return;
-    const QString path=QFileDialog::getOpenFileName(parent,"Import labeled RGB output reports",QString(),"JSON (*.json)");
-    if(path.isEmpty()) return;
-    QFile file(path);
-    if(!file.open(QIODevice::ReadOnly) || file.size()>256*1024)
-    { QMessageBox::warning(parent,"Universal RGB","Cannot read capture or file too large."); return; }
-    const QByteArray raw=file.readAll();
-    Json capture=Json::parse(raw.constData(),raw.constData()+raw.size(),nullptr,false);
-    LearnedReport learned;
+    Json capture=template_json;
+    if(intro.clickedButton()==live)
+    {
+        // Fail closed on shared TLCs: capture must not retain keyboard input.
+        for(auto* other=devices.get();other;other=other->next)
+            if(other!=info && other->vendor_id==info->vendor_id && other->product_id==info->product_id
+                && other->interface_number==info->interface_number)
+            {QMessageBox::warning(parent,"Universal RGB","Ambiguous shared HID interface. Live capture refused.");return;}
+        std::vector<SequenceSample> samples;
+        if(!CaptureColorSequence(parent,info,shapes,samples))return;
+        for(const auto& sample:samples)
+        {
+            Json ex=Json::array();
+            for(const auto& frame:sample.exchanges)
+                ex.push_back({{"out",Hex(frame.output).toStdString()},{"ack",Hex(frame.response).toStdString()}});
+            capture["samples"].push_back({{"rgb",sample.rgb},{"exchanges",ex}});
+        }
+    }
+    else if(intro.clickedButton()==import)
+    {
+        const QString path=QFileDialog::getOpenFileName(parent,"Import labeled RGB output reports",QString(),"JSON (*.json)");
+        if(path.isEmpty())return;
+        QFile file(path);
+        if(!file.open(QIODevice::ReadOnly)||file.size()>1024*1024)
+        {QMessageBox::warning(parent,"Universal RGB","Cannot read capture or file too large.");return;}
+        const auto raw=file.readAll();
+        capture=Json::parse(raw.constData(),raw.constData()+raw.size(),nullptr,false);
+    }
+    else return;
+    LearnedSequence learned;
     std::string error;
     if(!ValidateCapture(capture,info,descriptor,learned,error))
     { QMessageBox::warning(parent,"Universal RGB",QString::fromStdString(error)); return; }
@@ -331,7 +390,7 @@ void OpenLearningDialog(QWidget* parent)
     // activation of imported files. The operator must independently verify the
     // exact operation was a volatile color update, never configuration/firmware.
     if(QMessageBox::question(parent,"Approve local RGB profile?",
-        "The RGB byte template reproduced all samples including two held-out colors.\n\n"
+        "The ordered RGB sequence reproduced all samples including two held-out colors.\n\n"
         "This does NOT prove the command is safe or volatile. Only approve if you have independently "
         "verified the capture consists exclusively of live, non-persistent RGB output reports for "
         "this exact device. Never approve unknown or downloaded captures. Approval allows OpenRGB "
