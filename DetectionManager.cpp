@@ -23,6 +23,7 @@
 #include "SettingsManager.h"
 #include "StringUtils.h"
 #include "UniversalRGBPolicy.h"
+#include "UniversalRGBLearning.h"
 
 #ifdef __linux__
 #include <unistd.h>
@@ -1637,6 +1638,19 @@ void DetectionManager::RunHIDDetector(hid_device_info* current_hid_device, json&
                     }
                 }
             }
+        }
+    }
+    // Learned profiles never override existing/disabled detectors or safe mode.
+    if(!registered && current_hid_device->path &&
+       !JsonUtils::JsonGetBool(detector_settings, "hid_safe_mode") &&
+       current_hid_device->usage_page >= 0xFF00 &&
+       GetHIDDetectorCandidates(current_hid_device).empty() &&
+       !GetRegisteredHIDPaths().count(current_hid_device->path))
+    {
+        if(auto* learned = UniversalRGB::TryLearnedController(current_hid_device))
+        {
+            RegisterRGBController(learned, current_hid_device->path);
+            registered = true;
         }
     }
     if(!registered && UniversalRGB::Classify(current_hid_device->usage_page, current_hid_device->usage)

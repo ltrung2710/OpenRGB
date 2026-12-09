@@ -848,3 +848,6 @@ message("HID Hotplug: Enabled")
 } else {
 message("HID Hotplug: Disabled")
 }
+
+# Windows metadata-only HID report descriptor inspection
+win32:LIBS += -lhid

@@ -15,6 +15,7 @@
 #include "NanoleafSettingsEntry.h"
 #include "ResourceManager.h"
 #include "SettingsManager.h"
+#include "UniversalRGBLearning.h"
 
 #include <QLineEdit>
 #include <QDialog>
@@ -37,6 +38,7 @@
 namespace
 {
 const QString discovery_action = QStringLiteral("openrgb.universal.discovery.readonly");
+const QString learner_action = QStringLiteral("openrgb.universal.protocol.learner");
 
 QString hidHex(unsigned int value)
 {
@@ -98,6 +100,12 @@ QMap<QString, HidModelGroup> scanConnectedHid()
         if(registered) detail += QObject::tr(" | Active RGB controller");
         if(standard) detail += QObject::tr(" | Standard LampArray");
         if(!candidates.isEmpty()) detail += QObject::tr(" | Detector matches: ") + candidates.join(QStringLiteral(", "));
+        // Query Windows metadata only, never open read/write HID handles in inventory.
+        if(!registered && candidates.isEmpty() && d->usage_page>=0xFF00)
+        {
+            const auto layout=UniversalRGB::DescribeOutputReports(d);
+            if(!layout.empty()) detail += QStringLiteral(" | ") + QString::fromStdString(layout);
+        }
         group.interfaces.append(detail);
     }
     for(auto& group : groups)
@@ -329,6 +337,8 @@ void ManualDevicesSettingsPage::reloadMenu()
     addDeviceMenu->clear();
     QAction* discover = addDeviceMenu->addAction(tr("Auto Detect Connected HID Devices..."));
     discover->setData(discovery_action);
+    QAction* learner = addDeviceMenu->addAction(tr("Learn RGB Protocol from Capture..."));
+    learner->setData(learner_action);
     addDeviceMenu->addSeparator();
     for(std::size_t i = 0; i < names.size(); i++)
     {
@@ -482,6 +492,11 @@ void ManualDevicesSettingsPage::addEntries(const ManualDeviceTypeBlock& block)
 
 void ManualDevicesSettingsPage::onAddDeviceItemSelected(QAction* action)
 {
+    if(action->data().toString() == learner_action)
+    {
+        UniversalRGB::OpenLearningDialog(this);
+        return;
+    }
     if(action->data().toString() == discovery_action)
     {
         showUniversalDiscovery(this);
